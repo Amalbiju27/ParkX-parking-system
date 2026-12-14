@@ -38,12 +38,22 @@
                     <span class="font-black font-mono text-black text-lg">#{{ $booking->id }}</span>
                 </div>
                 <div class="flex justify-between items-center mb-4 pb-4 border-b border-gray-200">
+                    <span class="text-gray-500 text-xs uppercase tracking-widest font-bold">ASSIGNED SLOT</span>
+                    <span class="font-black font-mono text-black">{{ $booking->slot_number ?? ('S' . $booking->slot_id) }}</span>
+                </div>
+                @if($booking->booking_date && $booking->start_time && $booking->end_time)
+                <div class="flex justify-between items-center mb-4 pb-4 border-b border-gray-200">
+                    <span class="text-gray-500 text-xs uppercase tracking-widest font-bold">SCHEDULE</span>
+                    <span class="font-black text-black text-xs">{{ \Carbon\Carbon::parse($booking->booking_date)->format('M d') }} • {{ \Carbon\Carbon::parse($booking->start_time)->format('h:i A') }} - {{ \Carbon\Carbon::parse($booking->end_time)->format('h:i A') }}</span>
+                </div>
+                @endif
+                <div class="flex justify-between items-center mb-4 pb-4 border-b border-gray-200">
                     <span class="text-gray-500 text-xs uppercase tracking-widest font-bold">DURATION</span>
                     <span class="font-black text-black">{{ $booking->duration_hours }} HR(S)</span>
                 </div>
                 <div class="flex justify-between items-center">
                     <span class="text-gray-500 text-xs uppercase tracking-widest font-bold">EXPIRES AT</span>
-                    <span class="font-black text-black">{{ \Carbon\Carbon::parse($booking->expires_at)->format('h:i A') }}</span>
+                    <span class="font-black text-black">{{ $booking->expires_at ? \Carbon\Carbon::parse($booking->expires_at)->format('M d, h:i A') : '--' }}</span>
                 </div>
             </div>
 

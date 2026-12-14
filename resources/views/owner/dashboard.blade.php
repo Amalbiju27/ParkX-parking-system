@@ -35,6 +35,20 @@
             </div>
         </div>
 
+        @if(session('success'))
+            <div class="mb-8 p-6 bg-green-50 border border-green-200 flex items-center gap-4 animate-slide-up">
+                <i class="fas fa-check-circle text-green-600 text-2xl"></i>
+                <span class="text-green-800 font-bold uppercase tracking-wider text-sm">{{ session('success') }}</span>
+            </div>
+        @endif
+
+        @if(session('error'))
+            <div class="mb-8 p-6 bg-red-50 border border-red-200 flex items-center gap-4 animate-slide-up">
+                <i class="fas fa-exclamation-circle text-red-600 text-2xl"></i>
+                <span class="text-red-800 font-bold uppercase tracking-wider text-sm">{{ session('error') }}</span>
+            </div>
+        @endif
+
         <!-- Scanner Container -->
         <div id="scanner-container" class="card-minimal p-8 lg:p-12 mb-8 animate-slide-up" style="display: none; animation-delay: 0.05s;">
             <div class="flex flex-col items-center justify-center">
@@ -153,11 +167,11 @@
                                     @if($slot->status !== 'available')
                                     
     @php
-        // 1. Identify the Active Record (Check Booking first, then Manual Entry)
+        // 1. Identify the Active Record (Checked-in Booking, Manual Entry, or Upcoming Reserved Booking)
         $activeRecord = null;
         $recordType = null;
         
-        // Hunt for an active user booking using DB Facade for safety
+        // Hunt for a physically checked-in booking
         $activeRecord = \Illuminate\Support\Facades\DB::table('bookings')
             ->where('slot_id', $slot->id)
             ->whereNotNull('scanned_at')
@@ -169,35 +183,83 @@
             $recordType = 'booking';
         }
         
-        // If no user booking, hunt for a manual owner entry
+        // If no checked-in booking, hunt for a manual owner entry
         if (!$activeRecord) {
             $activeRecord = \Illuminate\Support\Facades\DB::table('vehicles')->where('slot_id', $slot->id)
                 ->where('status', 'parked') 
                 ->latest()->first();
             if ($activeRecord) $recordType = 'manual';
         }
+
+        // If still none, hunt for an upcoming reserved booking awaiting arrival
+        if (!$activeRecord) {
+            $activeRecord = \Illuminate\Support\Facades\DB::table('bookings')
+                ->where('slot_id', $slot->id)
+                ->whereNull('scanned_at')
+                ->whereIn('status', ['active', 'booked', 'reserved'])
+                ->latest()
+                ->first();
+            if ($activeRecord) $recordType = 'upcoming';
+        }
     @endphp
     
-    @if($activeRecord)
-    <div class="d-flex flex-wrap gap-3">
+    @if($activeRecord && $recordType === 'upcoming')
+    <div class="card bg-amber-50 text-black rounded-none border border-amber-300 shadow-sm mt-3" style="width: 250px; border-left: 4px solid #f59e0b !important;">
+        <div class="border-b border-amber-200 py-3 px-4 flex justify-between items-center">
+            <span class="font-bold font-mono tracking-widest text-lg">
+                {{ str_replace('SLOT ', '', strtoupper($slot->slot_number ?? 'S'.$slot->id)) }}
+            </span>
+            <span class="px-2 py-1 bg-amber-500 text-white text-[10px] font-bold tracking-widest uppercase rounded-sm">RESERVED</span>
+        </div>
+        <div class="py-4 px-4">
+            <div class="mb-4">
+                <div class="flex justify-between items-center mb-1">
+                    <span class="text-[10px] text-gray-500 uppercase tracking-widest">REG NO:</span>
+                    <span class="font-bold text-sm font-mono tracking-wider">{{ $activeRecord->vehicle_number ?? 'UNKNOWN' }}</span>
+                </div>
+                <div class="flex justify-between items-center mb-1">
+                    <span class="text-[10px] text-gray-500 uppercase tracking-widest">ARRIVAL:</span>
+                    <span class="font-bold text-amber-700 text-xs font-mono">{{ \Carbon\Carbon::parse(($activeRecord->booking_date ?? date('Y-m-d')) . ' ' . $activeRecord->start_time)->format('M d, h:i A') }}</span>
+                </div>
+            </div>
+            <form action="{{ route('owner.booking.manual-check-in', $activeRecord->id) }}" method="POST">
+                @csrf
+                <button type="submit" class="w-full bg-black hover:bg-gray-800 text-white transition-colors duration-200 py-2 text-xs font-bold tracking-widest uppercase">
+                    CHECK IN NOW
+                </button>
+            </form>
+        </div>
+    </div>
+    @elseif($activeRecord)
     @php
         // 2. Extract Data Safely
-        $vehicleNo = $activeRecord ? ($activeRecord->vehicle_number ?? 'UNKNOWN') : 'UNKNOWN';
-
+        $vehicleNo = $activeRecord->vehicle_number ?? 'UNKNOWN';
         
         if ($recordType === 'manual' && isset($activeRecord->entry_time)) {
              $entryTime = \Carbon\Carbon::parse($activeRecord->entry_time)->format('h:i A');
         } else {
-             $entryTime = $activeRecord ? \Carbon\Carbon::parse($activeRecord->created_at)->format('h:i A') : '-- : --';
+             $entryTime = \Carbon\Carbon::parse($activeRecord->scanned_at ?? $activeRecord->created_at)->format('h:i A');
         }
         
-        $recordId = $activeRecord ? $activeRecord->id : null;
+        $recordId = $activeRecord->id ?? null;
         
         $endTime = null;
         if ($recordType === 'booking' && isset($activeRecord->end_time)) {
-            $endTime = $activeRecord->end_time;
+            $bDate = $activeRecord->booking_date ?? \Carbon\Carbon::parse($activeRecord->created_at)->toDateString();
+            $bStart = !empty($activeRecord->start_time) ? \Carbon\Carbon::parse($bDate . ' ' . $activeRecord->start_time) : null;
+            $bEnd = \Carbon\Carbon::parse($bDate . ' ' . $activeRecord->end_time);
+            if ($bStart && $bEnd->lessThanOrEqualTo($bStart)) {
+                $bEnd->addDay();
+            }
+            if (!empty($activeRecord->expires_at) && $activeRecord->payment_status === 'paid') {
+                $exp = \Carbon\Carbon::parse($activeRecord->expires_at);
+                if ($exp->greaterThan($bEnd)) {
+                    $bEnd = $exp;
+                }
+            }
+            $endTime = $bEnd;
         } elseif ($recordType === 'manual' && isset($activeRecord->expected_exit_time)) {
-            $endTime = $activeRecord->expected_exit_time;
+            $endTime = \Carbon\Carbon::parse($activeRecord->expected_exit_time);
         }
     @endphp
     
@@ -226,16 +288,14 @@
                 @if($endTime)
                 <div class="flex justify-between items-center mb-1">
                     <span class="text-[10px] text-gray-500 uppercase tracking-widest">EXIT:</span>
-                    <span class="font-bold text-gray-400 text-sm font-mono">{{ \Carbon\Carbon::parse($endTime)->format('h:i A') }}</span>
+                    <span class="font-bold text-gray-400 text-sm font-mono">{{ $endTime->format('h:i A') }}</span>
                 </div>
                 <div class="flex justify-between items-center">
                     <span class="text-[10px] text-gray-500 uppercase tracking-widest">TIME LEFT:</span>
-                    <span class="text-sm font-mono countdown-timer" data-end-time="{{ \Carbon\Carbon::parse($endTime)->toIso8601String() }}">Computing...</span>
+                    <span class="text-sm font-mono countdown-timer" data-end-time="{{ $endTime->toIso8601String() }}">Computing...</span>
                 </div>
                 @endif
             </div>
-            
-
             
             @if($recordId)
                 <form action="{{ route('owner.vehicle.exit.process', ['id' => $recordId, 'type' => $recordType]) }}" method="POST">
@@ -252,7 +312,8 @@
         </div>
         <div class="h-1 w-full bg-gray-800"></div>
     </div>
-    </div>
+    @else
+        <span class="px-3 py-2 bg-red-50 border border-red-300 text-red-700 text-sm font-bold font-mono tracking-widest cursor-default">{{ $slot->slot_number }}</span>
     @endif
     
                                     @endif
@@ -455,12 +516,9 @@
         });
 
         function onScanSuccess(decodedText, decodedResult) {
-            // Extract the ID from the end of the URL (e.g. /ticket/15 -> 15)
-            // Or if it was generated as "15-Lot A" then split by '-'
-            // My previous QR code generated `route('ticket.show', $booking->id)` so it will be a full URL ending in ID
-            const parts = decodedText.split('/');
+            const cleaned = decodedText.replace(/\/+$/, '');
+            const parts = cleaned.split('/');
             const rawId = parts[parts.length - 1];
-            // Just in case there are query strings
             const id = rawId.split('?')[0];
             
             if (!id || isNaN(id)) {
@@ -539,9 +597,13 @@
                 e.preventDefault();
                 
                 const formData = new FormData(this);
-                const pin = formData.get('ticket_number');
+                const pin = (formData.get('ticket_number') || '').toString().trim();
                 
-                if (!pin || pin.length !== 6) return;
+                if (pin.length !== 6) {
+                    scannerContainer.style.display = 'block';
+                    scanResult.innerHTML = '<div class="p-6 bg-red-50 text-red-700 font-bold border-2 border-red-300 rounded text-sm uppercase tracking-widest"><i class="fas fa-exclamation-triangle mr-2"></i> Please enter a valid 6-character Ticket PIN.</div>';
+                    return;
+                }
                 
                 // Show loading state in the scanner's result area
                 scannerContainer.style.display = 'block';

@@ -21,7 +21,7 @@ class ParkingSpaceController extends Controller
 
     $owners = DB::table('users')
         ->where('role', 'owner')
-        ->where('status', 1)
+        ->where('status', true)
         ->get();
 
     return view('admin.parking_spaces.index', compact('spaces', 'owners'));
@@ -72,10 +72,14 @@ class ParkingSpaceController extends Controller
 
    public function assignOwner(Request $request, $id)
 {
+    $request->validate([
+        'owner_id' => 'nullable|integer|exists:users,id',
+    ]);
+
     DB::table('parking_spaces')
         ->where('id', $id)
         ->update([
-            'owner_id' => $request->owner_id,
+            'owner_id' => $request->owner_id ?: null,
             'updated_at' => now()
         ]);
 

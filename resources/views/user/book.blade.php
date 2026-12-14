@@ -36,24 +36,17 @@
 
 @php
 // 1. SAFELY FETCH SLOTS (With Failsafes)
-$slots = collect([]);
-if(isset($lot->slots) && $lot->slots->count() > 0) $slots = $lot->slots;
-elseif(isset($lot->spaces) && $lot->spaces->count() > 0) $slots = $lot->spaces;
+$slots = isset($slots) && $slots instanceof \Illuminate\Support\Collection ? $slots : collect([]);
+if($slots->isEmpty() && isset($lot->slots) && $lot->slots->count() > 0) $slots = $lot->slots;
+elseif($slots->isEmpty() && isset($lot->spaces) && $lot->spaces->count() > 0) $slots = $lot->spaces;
 
 // Failsafe: Direct DB query if relationship isn't loaded
-if($slots->isEmpty()) {
+if($slots->isEmpty() && isset($lot->id)) {
     try {
         if (class_exists('\Illuminate\Support\Facades\DB')) {
-            $slots = \Illuminate\Support\Facades\DB::table('parking_slots')->where('parking_space_id', $lot->id ?? 1)->get();
+            $slots = \Illuminate\Support\Facades\DB::table('parking_slots')->where('parking_space_id', $lot->id)->get();
         }
     } catch(\Exception $e) {}
-}
-
-// Extreme Failsafe: If DB fails, create dummy UI slots so the map still renders
-if($slots->isEmpty()) {
-    for($i=1; $i<=24; $i++) {
-        $slots->push((object)['id' => $i, 'name' => 'S'.$i, 'status' => 'available']);
-    }
 }
 
 // 2. SPLIT INTO 4 QUADRANTS
@@ -68,24 +61,25 @@ if (!function_exists('renderSlot')) {
     function renderSlot($slot) {
         $id = data_get($slot, 'id');
         $status = data_get($slot, 'status', data_get($slot, 'is_available', 'available'));
-        $name = str_replace('SLOT ', '', strtoupper(data_get($slot, 'name', data_get($slot, 'space_number', 'S'.$id))));
+        $rawName = data_get($slot, 'slot_number', data_get($slot, 'name', data_get($slot, 'space_number', 'S'.$id)));
+        $name = str_replace('SLOT ', '', strtoupper((string) $rawName));
         
         $isAvailable = ($status === 'available' || $status === 1 || $status === true);
         $stateClass = $isAvailable ? '' : 'occupied';
         $disabledAttr = !$isAvailable ? 'disabled' : '';
+        $checkedAttr = ($isAvailable && (string) old('slot_id') === (string) $id) ? 'checked' : '';
         
-        // NOTE: name="slot_id" fixes the validation error
         return '
             <div>
-                <input type="radio" name="slot_id" id="slot_'.$id.'" value="'.$id.'" class="slot-radio" '.$disabledAttr.' required>
-                <label class="slot-label '.$stateClass.'" for="slot_'.$id.'">'.$name.'</label>
+                <input type="radio" name="slot_id" id="slot_'.$id.'" value="'.$id.'" class="slot-radio" '.$disabledAttr.' '.$checkedAttr.' required>
+                <label class="slot-label '.$stateClass.'" for="slot_'.$id.'">'.e($name).'</label>
             </div>
         ';
     }
 }
 @endphp
 
-<form action="{{ route('user.book.store') }}" method="POST" enctype="multipart/form-data">
+<form action="{{ route('user.book.store') }}" method="POST">
     @csrf
     <input type="hidden" name="parking_space_id" value="{{ data_get($lot, 'id', 1) }}">
     <div class="booking-page">
@@ -115,26 +109,30 @@ if (!function_exists('renderSlot')) {
                             $categories = \Illuminate\Support\Facades\DB::table('vehicle_categories')->get();
                         @endphp
                         @foreach($categories as $cat)
-                            <option value="{{ $cat->id }}" {{ old('vehicle_category_id') == $cat->id ? 'selected' : '' }}>{{ $cat->name }}</option>
+                            <option value="{{ $cat->id }}" {{ old('vehicle_category_id') == $cat->id ? 'selected' : '' }}>{{ $cat->name }} (Base ₹{{ number_format($cat->base_charge, 0) }} • ₹{{ number_format($cat->hourly_rate, 0) }}/hr)</option>
                         @endforeach
                     </select>
                 </div>
 
                 <div class="form-group">
                     <label class="custom-label">BOOKING DATE</label>
+                    @php
+                        $todayDate = date('Y-m-d');
+                        $tomorrowDate = date('Y-m-d', strtotime('+1 day'));
+                    @endphp
                     <select name="booking_date" class="custom-input" required>
-                        <option value="{{ date('Y-m-d') }}">Today ({{ date('M d, Y') }})</option>
-                        <option value="{{ date('Y-m-d', strtotime('+1 day')) }}">Tomorrow ({{ date('M d, Y', strtotime('+1 day')) }})</option>
+                        <option value="{{ $todayDate }}" {{ old('booking_date', $todayDate) === $todayDate ? 'selected' : '' }}>Today ({{ date('M d, Y') }})</option>
+                        <option value="{{ $tomorrowDate }}" {{ old('booking_date') === $tomorrowDate ? 'selected' : '' }}>Tomorrow ({{ date('M d, Y', strtotime('+1 day')) }})</option>
                     </select>
                 </div>
                 <div style="display: flex; gap: 10px; margin-bottom: 20px;">
                     <div style="flex: 1;">
                         <label class="custom-label">START TIME</label>
-                        <input type="time" name="start_time" class="custom-input" required>
+                        <input type="time" name="start_time" value="{{ old('start_time') }}" class="custom-input" required>
                     </div>
                     <div style="flex: 1;">
                         <label class="custom-label">END TIME</label>
-                        <input type="time" name="end_time" class="custom-input" required>
+                        <input type="time" name="end_time" value="{{ old('end_time') }}" class="custom-input" required>
                     </div>
                 </div>
                 <button type="submit" class="btn-black">CONFIRM & PAY</button>

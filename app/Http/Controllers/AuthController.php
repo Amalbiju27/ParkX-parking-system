@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use App\Models\User;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 
 class AuthController extends Controller
@@ -26,7 +27,8 @@ class AuthController extends Controller
             'name' => $request->name,
             'email' => $request->email,
             'password' => Hash::make($request->password),
-            'role' => 'user'
+            'role' => 'user',
+            'status' => true,
         ]);
 
         return redirect('/login')->with('success', 'Registered successfully');
@@ -39,22 +41,37 @@ class AuthController extends Controller
 
     public function login(Request $request)
     {
-        $credentials = $request->only('email', 'password');
+        $credentials = $request->validate([
+            'email' => 'required|email',
+            'password' => 'required',
+        ]);
 
-        if (auth()->attempt($credentials)) {
-            $user = auth()->user();
+        if (Auth::attempt($credentials, $request->boolean('remember'))) {
+            $user = Auth::user();
+
+            if (isset($user->status) && !$user->status) {
+                Auth::logout();
+                $request->session()->invalidate();
+                $request->session()->regenerateToken();
+                return back()->withInput($request->only('email'))->with('error', 'Your account is deactivated. Contact administrator.');
+            }
+
+            $request->session()->regenerate();
+            DB::table('users')->where('id', $user->id)->update(['last_login' => now()]);
 
             if ($user->role === 'admin') return redirect('/admin');
             if ($user->role === 'owner') return redirect('/owner');
             return redirect('/user');
         }
 
-        return back()->with('error', 'Invalid credentials');
+        return back()->withInput($request->only('email'))->with('error', 'Invalid credentials');
     }
 
-    public function logout()
+    public function logout(Request $request)
     {
-        auth()->logout();
+        Auth::logout();
+        $request->session()->invalidate();
+        $request->session()->regenerateToken();
         return redirect('/login');
     }
 }

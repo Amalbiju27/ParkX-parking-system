@@ -34,9 +34,12 @@ return view('owner.vehicle_entry.create', compact('parkingSpaces', 'categories')
      * AJAX: Get Slots for a specific Parking Space
      * This is called by the JavaScript in your view when you select a space.
      */
-  public function getSlots($parkingSpaceId)
+    public function getSlots($parkingSpaceId)
     {
-        $space = DB::table('parking_spaces')->where('id', $parkingSpaceId)->first();
+        $space = DB::table('parking_spaces')
+            ->where('id', $parkingSpaceId)
+            ->where('owner_id', Auth::id())
+            ->first();
         
         if (!$space) {
             return response()->json([]);
@@ -47,28 +50,28 @@ return view('owner.vehicle_entry.create', compact('parkingSpaces', 'categories')
             ->where('parking_space_id', $parkingSpaceId)
             ->get();
 
-        // 2. Sync if missing (only if capacity is higher than actual slot records)
+        // 2. Sync if missing (without duplicating existing slot numbers)
         if ($slots->count() < $space->capacity) {
-            $existingNumbers = $slots->pluck('slot_number')->map(function($n) {
-                return (int) preg_replace('/[^0-9]/', '', $n);
-            })->toArray();
+            $existingSlotNumbers = $slots->pluck('slot_number')
+                ->map(fn($n) => strtoupper((string) $n))
+                ->toArray();
 
-            for ($i = 1; $i <= $space->capacity; $i++) {
-                // Try to find if this index already exists (S1, S2, or just 1, 2)
-                $slotName = 'S' . $i;
-                
-                // Check if any existing slot matches this index (to prevent duplicates if named A1, A2 etc)
-                // But generally we just want to ensure we have 'capacity' items.
-                // If we have 2 slots (A1, A2), and capacity is 10, we'll add S3...S10.
-                if ($slots->count() < $space->capacity && $i > $slots->count()) {
+            $needed = $space->capacity - $slots->count();
+            $index = 1;
+            while ($needed > 0) {
+                $slotName = 'S' . $index;
+                if (!in_array($slotName, $existingSlotNumbers, true)) {
                     DB::table('parking_slots')->insert([
                         'parking_space_id' => $parkingSpaceId,
-                        'slot_number'      => 'S' . $i,
+                        'slot_number'      => $slotName,
                         'status'           => 'available',
                         'created_at'       => now(),
                         'updated_at'       => now(),
                     ]);
+                    $existingSlotNumbers[] = $slotName;
+                    $needed--;
                 }
+                $index++;
             }
             
             // Re-fetch everything after sync
@@ -100,14 +103,28 @@ return view('owner.vehicle_entry.create', compact('parkingSpaces', 'categories')
             'total_amount'     => 'required|numeric|min:0',
         ]);
 
+        $ownsSpace = DB::table('parking_spaces')
+            ->where('id', $request->parking_space_id)
+            ->where('owner_id', Auth::id())
+            ->exists();
+
+        if (!$ownsSpace) {
+            return back()->with('error', 'Unauthorised parking space selected.');
+        }
+
         DB::beginTransaction();
 
         try {
-            // Check slot availability
-            $slot = DB::table('parking_slots')->where('id', $request->slot_id)->first();
+            // Check slot availability with row lock
+            $slot = DB::table('parking_slots')
+                ->where('id', $request->slot_id)
+                ->where('parking_space_id', $request->parking_space_id)
+                ->lockForUpdate()
+                ->first();
 
-            if (!$slot || $slot->status === 'occupied') {
-                return back()->with('error', 'Sorry, that slot was just occupied. Please choose another.');
+            if (!$slot || $slot->status !== 'available') {
+                DB::rollback();
+                return back()->withInput()->with('error', 'Sorry, that slot is not available. Please choose another.');
             }
 
             // Calculate Expected Exit Time
@@ -121,17 +138,26 @@ return view('owner.vehicle_entry.create', compact('parkingSpaces', 'categories')
                 'category_id'         => $request->category_id,
                 'vehicle_number'      => strtoupper($request->vehicle_number),
                 'entry_time'          => $entryTime,
-                'expected_exit_time'  => $expectedExitTime, // Save calculated time
-                'charge'              => $request->total_amount, // DB column for the amount
+                'expected_exit_time'  => $expectedExitTime,
+                'charge'              => $request->total_amount,
                 'status'              => 'parked',
                 'created_at'          => now(),
                 'updated_at'          => now(),
             ]);
 
-            // Update Slot Status
+            // Update Slot Status and sync available_slots count
             DB::table('parking_slots')
                 ->where('id', $request->slot_id)
-                ->update(['status' => 'occupied']);
+                ->update(['status' => 'occupied', 'updated_at' => now()]);
+
+            $availableSlots = DB::table('parking_slots')
+                ->where('parking_space_id', $request->parking_space_id)
+                ->where('status', 'available')
+                ->count();
+
+            DB::table('parking_spaces')
+                ->where('id', $request->parking_space_id)
+                ->update(['available_slots' => $availableSlots, 'updated_at' => now()]);
 
             DB::commit();
 
@@ -144,7 +170,7 @@ return view('owner.vehicle_entry.create', compact('parkingSpaces', 'categories')
 
         } catch (\Exception $e) {
             DB::rollback();
-            return back()->with('error', 'Something went wrong: ' . $e->getMessage());
+            return back()->withInput()->with('error', 'Something went wrong: ' . $e->getMessage());
         }
     }
 }

@@ -3,8 +3,8 @@
 @section('title', 'Add Owner')
 
 @section('content')
-<div class="w-full min-h-screen py-5" style="background-image: url('{{ asset('images/dashboard-bg.jpg') }}'); background-size: cover; background-position: center; background-attachment: fixed;">
-    <div class="container p-4 p-md-5 mx-auto max-w-3xl shadow-lg" style="background-color: rgba(255, 255, 255, 0.92); backdrop-filter: blur(15px); border: 1px solid rgba(0,0,0,0.1); border-radius: 0;">
+<div class="w-full min-h-screen py-5 bg-[#f5f5f5]">
+    <div class="container p-4 p-md-5 mx-auto max-w-3xl shadow-lg bg-white border border-gray-200">
         
         <!-- Header -->
         <div class="card-minimal border border-dark rounded-0 p-8 lg:p-12 mb-8 animate-slide-up bg-white">
@@ -26,6 +26,17 @@
             </div>
         @endif
         
+        @if ($errors->any())
+            <div class="mb-8 p-6 bg-red-50 border-2 border-red-600 animate-slide-up">
+                <h4 class="font-bold text-red-800 text-xs uppercase tracking-widest mb-2">VALIDATION ERRORS</h4>
+                <ul class="text-red-700 font-bold text-xs uppercase tracking-wider space-y-1">
+                    @foreach ($errors->all() as $error)
+                        <li>• {{ $error }}</li>
+                    @endforeach
+                </ul>
+            </div>
+        @endif
+
         @if(session('error'))
             <div class="mb-8 p-6 bg-red-50 border-2 border-red-600 flex items-center gap-4 animate-slide-up">
                 <i class="fas fa-exclamation-circle text-red-600 text-2xl"></i>
@@ -84,7 +95,7 @@
                             <i class="fas fa-map-marker-alt text-black"></i> PHYSICAL ADDRESS
                         </label>
                         <textarea name="address" placeholder="RESIDENTIAL OR BUSINESS ADDRESS..." required
-                                  class="w-full h-32 px-5 py-4 rounded-0 text-black bg-white border-2 border-black focus:border-black focus:ring-0 transition-all outline-none resize-none font-bold uppercase placeholder-gray-400"></textarea>
+                                  class="w-full h-32 px-5 py-4 rounded-0 text-black bg-white border-2 border-black focus:border-black focus:ring-0 transition-all outline-none resize-none font-bold uppercase placeholder-gray-400">{{ old('address') }}</textarea>
                     </div>
                 </div>
 

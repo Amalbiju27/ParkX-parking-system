@@ -52,7 +52,7 @@ class PricingService
         }
 
         $overdueMinutes = $expectedExit->diffInMinutes($actualExit);
-        return (float) ($overdueMinutes * $penaltyRatePerMinute);
+        return round((float) ($overdueMinutes * $penaltyRatePerMinute), 2);
     }
 
     /**

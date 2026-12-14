@@ -93,7 +93,7 @@
 
     <div class="amount-section">
         <p>TOTAL AMOUNT PAID</p>
-        <h2>₹{{ number_format($data->amount, 2) }}</h2>
+        <h2>₹{{ number_format((float) ($data->amount ?? 0), 2) }}</h2>
     </div>
 
     <div class="barcode">

@@ -60,8 +60,45 @@ class BookingController extends Controller
         if (!$lot) {
             return redirect()->route('user.dashboard')->with('error', 'Parking location not found.');
         }
+
+        // Ensure real slots exist in parking_slots up to lot capacity
+        $slots = DB::table('parking_slots')
+            ->where('parking_space_id', $id)
+            ->get();
+
+        if ($slots->count() < $lot->capacity) {
+            $existingSlotNumbers = $slots->pluck('slot_number')
+                ->map(fn($n) => strtoupper((string) $n))
+                ->toArray();
+
+            $needed = $lot->capacity - $slots->count();
+            $index = 1;
+            while ($needed > 0) {
+                $candidate = 'S' . $index;
+                if (!in_array($candidate, $existingSlotNumbers, true)) {
+                    DB::table('parking_slots')->insert([
+                        'parking_space_id' => $id,
+                        'slot_number' => $candidate,
+                        'status' => 'available',
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                    $existingSlotNumbers[] = $candidate;
+                    $needed--;
+                }
+                $index++;
+            }
+
+            $slots = DB::table('parking_slots')
+                ->where('parking_space_id', $id)
+                ->get();
+        }
+
+        $slots = $slots->sortBy(function ($slot) {
+            return (int) preg_replace('/[^0-9]/', '', (string) $slot->slot_number);
+        })->values();
         
-        return view('user.book', compact('lot')); 
+        return view('user.book', compact('lot', 'slots')); 
     }
 
     // Store booking
@@ -69,36 +106,40 @@ class BookingController extends Controller
     {
         // 1. Validate inputs strictly
         $request->validate([
-            'parking_space_id' => 'required|integer',
-            'slot_id' => 'required|integer',
+            'parking_space_id' => 'required|integer|exists:parking_spaces,id',
+            'slot_id' => 'required|integer|exists:parking_slots,id',
             'vehicle_number' => 'required|string|max:255',
-            'vehicle_category_id' => 'required|integer',
+            'vehicle_category_id' => 'required|integer|exists:vehicle_categories,id',
             'booking_date' => 'required|date|after_or_equal:today|before_or_equal:+1 day',
             'start_time' => 'required|date_format:H:i',
             'end_time' => 'required|date_format:H:i|after:start_time',
-
         ]);
     
         try {
             // 2. Wrap in a database transaction for safety
             return \Illuminate\Support\Facades\DB::transaction(function () use ($request) {
-                
+                $slot = DB::table('parking_slots')
+                    ->where('id', $request->slot_id)
+                    ->where('parking_space_id', $request->parking_space_id)
+                    ->lockForUpdate()
+                    ->first();
 
+                if (!$slot || $slot->status !== 'available') {
+                    throw new \Exception('This slot is not available. Please choose another slot.');
+                }
+
+                $startTimeFormatted = Carbon::createFromFormat('H:i', $request->start_time)->format('H:i:s');
+                $endTimeFormatted = Carbon::createFromFormat('H:i', $request->end_time)->format('H:i:s');
                 
                 // 3. Conflict Checking (Prevent Double Booking)
                 $conflict = \Illuminate\Support\Facades\DB::table('bookings')
                     ->where('parking_space_id', $request->parking_space_id)
                     ->where('slot_id', $request->slot_id)
                     ->where('booking_date', $request->booking_date)
-                    ->whereIn('status', ['active', 'booked', 'parked'])
-                    ->where(function ($query) use ($request) {
-                        $query->whereBetween('start_time', [$request->start_time, $request->end_time])
-                              ->orWhereBetween('end_time', [$request->start_time, $request->end_time])
-                              ->orWhere(function ($q) use ($request) {
-                                  $q->where('start_time', '<=', $request->start_time)
-                                    ->where('end_time', '>=', $request->end_time);
-                              });
-                    })->exists();
+                    ->whereIn('status', ['active', 'booked', 'parked', 'occupied', 'reserved'])
+                    ->where('start_time', '<', $endTimeFormatted)
+                    ->where('end_time', '>', $startTimeFormatted)
+                    ->exists();
                     
                 if ($conflict) {
                     throw new \Exception('This slot is already booked during your selected time. Please choose another slot or time.');
@@ -122,15 +163,15 @@ class BookingController extends Controller
                     'user_id' => auth()->id(),
                     'parking_space_id' => $request->parking_space_id,
                     'slot_id' => $request->slot_id,
-                    'vehicle_number' => $request->vehicle_number,
+                    'vehicle_number' => strtoupper(trim($request->vehicle_number)),
                     'vehicle_category_id' => $request->vehicle_category_id,
 
                     'ticket_number' => strtoupper(Str::random(6)),
                     'amount' => $totalAmount,
                     'duration_hours' => $durationHours,
                     'booking_date' => $request->booking_date,
-                    'start_time' => $request->start_time,
-                    'end_time' => $request->end_time,
+                    'start_time' => $startTimeFormatted,
+                    'end_time' => $endTimeFormatted,
                     'status' => 'booked',
                     'payment_status' => 'pending',
                     'expires_at' => now()->addMinutes(15),
@@ -138,8 +179,13 @@ class BookingController extends Controller
                     'updated_at' => now(),
                 ]);
                 
-                // 6. Update slot status unconditionally
-                \Illuminate\Support\Facades\DB::table('parking_slots')->where('id', $request->slot_id)->update(['status' => 'occupied']);
+                // 6. Update slot status and sync space availability
+                DB::table('parking_slots')->where('id', $request->slot_id)->update([
+                    'status' => 'occupied',
+                    'updated_at' => now(),
+                ]);
+
+                $this->syncSpaceAvailability((int) $request->parking_space_id);
                 
                 return redirect('/user/booking/' . $bookingId . '/ticket')->with('success', 'Space reserved! Total: ₹' . $totalAmount);
             });
@@ -156,7 +202,7 @@ class BookingController extends Controller
             ->where('user_id', \Illuminate\Support\Facades\Auth::id())
             ->first();
 
-        if (!$booking || $booking->payment_status === 'paid') {
+        if (!$booking || $booking->payment_status === 'paid' || $booking->status === 'cancelled') {
             return redirect('/user')->with('error', 'Invalid or already paid booking.');
         }
 
@@ -171,15 +217,19 @@ class BookingController extends Controller
             ->where('user_id', \Illuminate\Support\Facades\Auth::id())
             ->first();
 
-        if (!$booking || $booking->payment_status === 'paid') {
+        if (!$booking || $booking->payment_status === 'paid' || $booking->status === 'cancelled') {
             return redirect('/user')->with('error', 'Invalid or already paid booking.');
         }
 
-        // Mock payment logic - just mark as paid
+        $expiresAt = (!empty($booking->booking_date) && !empty($booking->end_time))
+            ? $this->computeScheduledEnd($booking)
+            : now()->addHours((int) ($booking->duration_hours ?? 1));
+
+        // Mock payment logic - mark as paid and set expiry to scheduled booking end
         DB::table('bookings')->where('id', $id)->update([
             'payment_status' => 'paid',
-            // Update expires_at to be active for the booked duration instead of the 15m grace period
-            'expires_at' => now()->addHours($booking->duration_hours),
+            'expires_at' => $expiresAt,
+            'updated_at' => now(),
         ]);
 
         return redirect('/user')->with('success', 'Payment successful!');
@@ -190,7 +240,13 @@ class BookingController extends Controller
     {
         $booking = DB::table('bookings')
             ->join('parking_spaces', 'bookings.parking_space_id', '=', 'parking_spaces.id')
-            ->select('bookings.*', 'parking_spaces.name as space_name', 'parking_spaces.location as location')
+            ->leftJoin('parking_slots', 'bookings.slot_id', '=', 'parking_slots.id')
+            ->select(
+                'bookings.*',
+                'parking_spaces.name as space_name',
+                'parking_spaces.location as location',
+                'parking_slots.slot_number'
+            )
             ->where('bookings.id', $id)
             ->where('bookings.user_id', \Illuminate\Support\Facades\Auth::id())
             ->first();
@@ -215,11 +271,21 @@ class BookingController extends Controller
             return redirect('/user')->with('error', 'Booking cannot be cancelled.');
         }
 
-        // Cancel the booking
-        DB::table('bookings')->where('id', $id)->update(['status' => 'cancelled']);
+        DB::transaction(function () use ($id, $booking) {
+            DB::table('bookings')->where('id', $id)->update([
+                'status' => 'cancelled',
+                'updated_at' => now(),
+            ]);
 
-        // Free up the slot
-        DB::table('parking_slots')->where('id', $booking->slot_id)->update(['status' => 'available']);
+            if ($booking->slot_id) {
+                DB::table('parking_slots')->where('id', $booking->slot_id)->update([
+                    'status' => 'available',
+                    'updated_at' => now(),
+                ]);
+            }
+
+            $this->syncSpaceAvailability((int) $booking->parking_space_id);
+        });
 
         return redirect('/user')->with('success', 'Booking cancelled successfully.');
     }
@@ -229,7 +295,13 @@ class BookingController extends Controller
     {
         $booking = DB::table('bookings')
             ->join('parking_spaces', 'bookings.parking_space_id', '=', 'parking_spaces.id')
-            ->select('bookings.*', 'parking_spaces.name as space_name', 'parking_spaces.location as location')
+            ->leftJoin('parking_slots', 'bookings.slot_id', '=', 'parking_slots.id')
+            ->select(
+                'bookings.*',
+                'parking_spaces.name as space_name',
+                'parking_spaces.location as location',
+                'parking_slots.slot_number'
+            )
             ->where('bookings.id', $id)
             ->first();
 
@@ -260,26 +332,37 @@ class BookingController extends Controller
         if ($booking->extended_minutes >= 10) {
             return redirect('/user')->with('error', 'You have already used your grace period extension.');
         }
-        
-        $now = \Carbon\Carbon::now();
-        $startTime = \Carbon\Carbon::parse($booking->booking_date . ' ' . $booking->start_time);
-        
-        // Ensure current time is before or exactly at start_time (with small buffer)
-        if ($now->greaterThan($startTime)) {
-            // we will allow this strictly as per logic - prompt says "current time is before or exactly at start_time", but practically they are late so they might be past start_time? The prompt says: "Validates that scanned_at is null (user hasn't arrived) and current time is before or exactly at start_time." Wait, if they are stuck in traffic, they can extend before the start_time hits.
+
+        $now = Carbon::now();
+        $endDateTime = $this->computeScheduledEnd($booking);
+        if ($now->greaterThan($endDateTime)) {
+            return redirect('/user')->with('error', 'Booking window has already ended.');
         }
 
-        // Add 10 minutes to start_time and end_time
-        $newStartTime = \Carbon\Carbon::parse($booking->start_time)->addMinutes(10)->format('H:i:s');
-        $newEndTime = \Carbon\Carbon::parse($booking->end_time)->addMinutes(10)->format('H:i:s');
-        
-        DB::table('bookings')->where('id', $id)->update([
+        // Add 10 minutes to start_time, end_time, and expires_at when applicable
+        $newStartTime = Carbon::parse($booking->start_time)->addMinutes(10)->format('H:i:s');
+        $newEndTime = Carbon::parse($booking->end_time)->addMinutes(10)->format('H:i:s');
+
+        $updateData = [
             'start_time' => $newStartTime,
             'end_time' => $newEndTime,
             'extended_minutes' => 10,
-            'fine_amount' => $booking->fine_amount + 50,
+            'fine_amount' => (float) ($booking->fine_amount ?? 0) + 50,
             'updated_at' => now(),
-        ]);
+        ];
+
+        if ($booking->expires_at) {
+            $shiftedExpiry = Carbon::parse($booking->expires_at)->addMinutes(10);
+            if ($booking->payment_status === 'paid') {
+                $scheduledNewEnd = $endDateTime->copy()->addMinutes(10);
+                if ($scheduledNewEnd->greaterThan($shiftedExpiry)) {
+                    $shiftedExpiry = $scheduledNewEnd;
+                }
+            }
+            $updateData['expires_at'] = $shiftedExpiry;
+        }
+
+        DB::table('bookings')->where('id', $id)->update($updateData);
 
         return redirect('/user')->with('success', '10 minute grace period applied. A fine of ₹50 has been added.');
     }
@@ -351,8 +434,8 @@ class BookingController extends Controller
         }
         
         $id = $extensionData['booking_id'];
-        $hours = $extensionData['hours'];
-        $cost = $extensionData['cost'];
+        $hours = (int) $extensionData['hours'];
+        $cost = (float) $extensionData['cost'];
         
         $booking = DB::table('bookings')
             ->where('id', $id)
@@ -364,17 +447,24 @@ class BookingController extends Controller
             session()->forget('extension_data');
             return redirect()->route('user.dashboard')->with('error', 'Booking cannot be extended.');
         }
-        
-        // Add hours dynamically
-        $newEndTime = \Carbon\Carbon::parse($booking->end_time)->addHours($hours)->format('H:i:s');
-        $newExpiresAt = \Carbon\Carbon::parse($booking->expires_at)->addHours($hours);
-        $newDuration = $booking->duration_hours + $hours;
+
+        $baseEnd = $this->computeScheduledEnd($booking);
+        if (!empty($booking->expires_at) && $booking->payment_status === 'paid') {
+            $parsedExpiry = Carbon::parse($booking->expires_at);
+            if ($parsedExpiry->greaterThan($baseEnd)) {
+                $baseEnd = $parsedExpiry;
+            }
+        }
+
+        $newExpiresAt = $baseEnd->copy()->addHours($hours);
+        $newEndTime = $newExpiresAt->format('H:i:s');
+        $newDuration = (int) $booking->duration_hours + $hours;
 
         DB::table('bookings')->where('id', $id)->update([
             'end_time' => $newEndTime,
             'expires_at' => $newExpiresAt,
             'duration_hours' => $newDuration,
-            'additional_charges' => $booking->additional_charges + $cost,
+            'additional_charges' => (float) ($booking->additional_charges ?? 0) + $cost,
             'updated_at' => now(),
         ]);
         
@@ -382,5 +472,40 @@ class BookingController extends Controller
         session()->forget('extension_data');
 
         return redirect()->route('user.dashboard')->with('success', 'Payment successful! Duration extended by ' . $hours . ' hour(s).');
+    }
+
+    private function computeScheduledEnd(object $booking): Carbon
+    {
+        if (!empty($booking->booking_date) && !empty($booking->end_time)) {
+            $end = Carbon::parse($booking->booking_date . ' ' . $booking->end_time);
+            if (!empty($booking->start_time)) {
+                $start = Carbon::parse($booking->booking_date . ' ' . $booking->start_time);
+                if ($end->lessThanOrEqualTo($start)) {
+                    $end->addDay();
+                }
+            }
+            return $end;
+        }
+
+        if (!empty($booking->expires_at)) {
+            return Carbon::parse($booking->expires_at);
+        }
+
+        return Carbon::parse($booking->created_at ?? now())->addHours((int) ($booking->duration_hours ?? 1));
+    }
+
+    private function syncSpaceAvailability(int $parkingSpaceId): void
+    {
+        $available = DB::table('parking_slots')
+            ->where('parking_space_id', $parkingSpaceId)
+            ->where('status', 'available')
+            ->count();
+
+        DB::table('parking_spaces')
+            ->where('id', $parkingSpaceId)
+            ->update([
+                'available_slots' => $available,
+                'updated_at' => now(),
+            ]);
     }
 }

@@ -3,8 +3,8 @@
 @section('title', 'User Dashboard')
 
 @section('content')
-<div class="w-full min-h-screen py-5" style="background-image: url('{{ asset('images/dashboard-bg.jpg') }}'); background-size: cover; background-position: center; background-attachment: fixed;">
-    <div class="container p-4 p-md-5 mx-auto max-w-7xl shadow-lg" style="background-color: rgba(255, 255, 255, 0.92); backdrop-filter: blur(15px); border: 1px solid rgba(0,0,0,0.1); border-radius: 0;">
+<div class="w-full min-h-screen py-5 bg-[#f5f5f5]">
+    <div class="container p-4 p-md-5 mx-auto max-w-7xl shadow-lg bg-white border border-gray-200">
         <!-- Header -->
         <div class="card-minimal border border-dark rounded-0 p-8 lg:p-12 mb-8 animate-slide-up bg-white">
             <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-8">
@@ -75,7 +75,7 @@
                         <div class="mt-auto">
                             @if($space->available_slots_count > 0)
                                 <div class="mt-4 pt-2">
-                                    <a href="{{ route('user.book', $space->id) }}" class="btn btn-dark w-100 rounded-pill py-2 fw-bolder text-uppercase d-block" style="background-color: #000000 !important; color: #ffffff !important; border: none; letter-spacing: 2px;">
+                                    <a href="{{ route('user.book', $space->id) }}" class="block w-full text-center rounded-full py-3 font-black uppercase tracking-widest bg-black text-white hover:bg-gray-800 transition-colors text-sm">
                                         SELECT SPACE
                                     </a>
                                 </div>
@@ -120,10 +120,13 @@
                         <tbody class="divide-y divide-gray-200">
                             @foreach($activeBookings as $b)
                                 @php
-                                    $expires = \Carbon\Carbon::parse($b->expires_at);
+                                    $expires = $b->expires_at ? \Carbon\Carbon::parse($b->expires_at) : null;
                                     $now = \Carbon\Carbon::now();
-                                    $isExpired = $expires->isPast();
-                                    $diffStr = $isExpired ? 'EXPIRED' : 'EXPIRES IN ' . strtoupper($now->diffForHumans($expires, true));
+                                    $isExpired = $expires ? $expires->isPast() : false;
+                                    $diffStr = !$expires
+                                        ? 'SCHEDULED'
+                                        : ($isExpired ? 'EXPIRED' : 'EXPIRES IN ' . strtoupper($now->diffForHumans($expires, true)));
+                                    $totalDisplayed = (float) $b->amount + (float) ($b->fine_amount ?? 0) + (float) ($b->additional_charges ?? 0);
                                 @endphp
                                 <tr class="hover:bg-gray-50 transition-colors">
                                     <td class="py-6 px-6">
@@ -141,7 +144,13 @@
                                         @endif
                                     </td>
                                     <td class="py-6 px-6">
-                                        <div class="font-mono text-xl font-black text-black">₹{{ number_format($b->amount, 0) }}</div>
+                                        <div class="font-mono text-xl font-black text-black">₹{{ number_format($totalDisplayed, 0) }}</div>
+                                        @if(($b->fine_amount ?? 0) > 0 || ($b->additional_charges ?? 0) > 0)
+                                            <div class="text-[10px] font-bold text-gray-500 uppercase tracking-wider mt-1">
+                                                @if(($b->fine_amount ?? 0) > 0) +₹{{ number_format($b->fine_amount, 0) }} FINE @endif
+                                                @if(($b->additional_charges ?? 0) > 0) +₹{{ number_format($b->additional_charges, 0) }} EXT @endif
+                                            </div>
+                                        @endif
                                     </td>
                                     <td class="py-6 px-6">
                                         @if($b->payment_status === 'pending' && is_null($b->scanned_at))
@@ -158,12 +167,12 @@
                                                 <a target="_blank" href="https://www.google.com/maps/search/?api=1&query={{ urlencode($b->location) }}" class="px-4 py-2 border border-black text-black hover:bg-black hover:text-white font-bold text-xs uppercase tracking-widest transition-all">MAP</a>
                                             @endif
                                             <a href="/user/booking/{{ $b->id }}/ticket" class="px-4 py-2 border border-gray-300 text-black hover:bg-gray-100 font-bold text-xs uppercase tracking-widest transition-all">QR</a>
-                                            @if(!$b->scanned_at)
+                                            @if(!$b->scanned_at && ($b->extended_minutes ?? 0) < 10)
                                                 <form action="{{ route('user.booking.grace-period', $b->id) }}" method="POST" class="inline-block m-0">
                                                     @csrf
                                                     <button type="submit" class="px-4 py-2 border border-orange-300 text-orange-600 bg-orange-50 hover:bg-orange-600 hover:text-white font-bold text-xs uppercase tracking-widest transition-all cursor-pointer">RUNNING LATE? (+10 MINS)</button>
                                                 </form>
-                                            @else
+                                            @elseif($b->scanned_at)
                                                 <form action="{{ route('user.booking.extend-duration', $b->id) }}" method="POST" class="inline-flex items-center m-0 gap-2">
                                                     @csrf
                                                     <select name="extra_hours" class="h-full px-2 py-2 border border-gray-300 text-xs font-bold font-mono outline-none">

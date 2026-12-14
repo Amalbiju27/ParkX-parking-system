@@ -36,6 +36,17 @@
 
         <div class="card-minimal p-8 animate-slide-up" style="animation-delay: 0.1s;">
             
+            @if ($errors->any())
+                <div class="mb-6 p-4 bg-red-50 border border-red-200">
+                    <h4 class="font-bold text-red-800 text-xs uppercase tracking-widest mb-1">VALIDATION ERRORS</h4>
+                    <ul class="text-red-700 text-xs font-bold space-y-1">
+                        @foreach ($errors->all() as $error)
+                            <li>• {{ $error }}</li>
+                        @endforeach
+                    </ul>
+                </div>
+            @endif
+
             @if(session('error'))
                 <div class="mb-6 p-4 bg-red-50 border border-red-200 flex items-center gap-3">
                     <i class="fas fa-exclamation-triangle text-red-600"></i>
@@ -120,10 +131,12 @@
                     <label class="block text-xs font-bold uppercase tracking-widest text-gray-500 mb-2 flex items-center gap-2">
                         <i class="fas fa-tags"></i> CATEGORY
                     </label>
-                    <select name="category_id" required 
+                    <select name="category_id" id="category_select" required 
                             class="w-full h-14 px-4 border border-gray-300 bg-white text-black font-mono focus:border-black transition-all appearance-none rounded-none">
                         @foreach($categories as $cat)
-                            <option value="{{ $cat->id }}">{{ strtoupper($cat->name) }}</option>
+                            <option value="{{ $cat->id }}" data-base-charge="{{ (float) $cat->base_charge }}" data-hourly-rate="{{ (float) $cat->hourly_rate }}" {{ old('category_id') == $cat->id ? 'selected' : '' }}>
+                                {{ strtoupper($cat->name) }} (Base ₹{{ number_format($cat->base_charge, 0) }} • ₹{{ number_format($cat->hourly_rate, 0) }}/hr)
+                            </option>
                         @endforeach
                     </select>
                 </div>
@@ -239,7 +252,7 @@
                         
                         box.innerText = slot.slot_number.replace('SLOT ', '');
 
-                        if(slot.status === 'occupied') {
+                        if(slot.status !== 'available') {
                             // OCCUPIED STYLE
                             box.className = 'bg-[#111] border border-[#111] text-white font-bold py-2 rounded text-center cursor-not-allowed uppercase tracking-widest text-xs';
                             box.title = "Occupied";
@@ -287,12 +300,12 @@
         }
 
         document.addEventListener("DOMContentLoaded", function() {
-            // 1. Configuration
-            const HOURLY_RATE = 50; 
-            
-            // 2. Grab elements
+            // 1. Grab elements
+            const categorySelect = document.getElementById('category_select');
             const displayStartTime = document.getElementById('displayStartTime');
             const durationSelect = document.getElementById('durationSelect');
+            const slotInput = document.getElementById('selected_slot_id');
+            const entryForm = slotInput ? slotInput.closest('form') : null;
             
             const realStartTime = document.getElementById('realStartTime');
             const realEndTime = document.getElementById('realEndTime');
@@ -300,15 +313,21 @@
             const displayAmount = document.getElementById('totalAmountDisplay');
             const hiddenAmountInput = document.getElementById('totalAmountInput');
 
-            // 3. Set the time input to the CURRENT time by default
+            // 2. Set the time input to the CURRENT time by default
             const now = new Date();
             const currentHours = String(now.getHours()).padStart(2, '0');
             const currentMinutes = String(now.getMinutes()).padStart(2, '0');
             displayStartTime.value = `${currentHours}:${currentMinutes}`;
 
-            // 4. Calculation Logic
+            // 3. Calculation Logic (mirrors PricingService::calculateFee)
             function calculateBooking() {
                 if (!displayStartTime.value || !durationSelect.value) return;
+
+                const selectedOpt = categorySelect && categorySelect.selectedIndex >= 0
+                    ? categorySelect.options[categorySelect.selectedIndex]
+                    : null;
+                const hourlyRate = selectedOpt ? parseFloat(selectedOpt.getAttribute('data-hourly-rate') || '50') : 50;
+                const baseCharge = selectedOpt ? parseFloat(selectedOpt.getAttribute('data-base-charge') || '0') : 0;
 
                 // Create a Date object for TODAY with the selected Start Time
                 const [hours, minutes] = displayStartTime.value.split(':');
@@ -321,9 +340,8 @@
 
                 // Format dates perfectly for Laravel's database (YYYY-MM-DD HH:MM:SS)
                 const formatForDB = (date) => {
-                    const tzOffset = date.getTimezoneOffset() * 60000; // offset in milliseconds
-                    const localISOTime = (new Date(date - tzOffset)).toISOString().slice(0, 19).replace('T', ' ');
-                    return localISOTime;
+                    const tzOffset = date.getTimezoneOffset() * 60000;
+                    return (new Date(date - tzOffset)).toISOString().slice(0, 19).replace('T', ' ');
                 };
 
                 // Update Hidden Inputs for the Backend
@@ -331,12 +349,22 @@
                 realEndTime.value = formatForDB(endDate);
 
                 // Update the Price Display
-                const totalAmount = durationHours * HOURLY_RATE;
+                const totalAmount = Math.max(durationHours * hourlyRate, baseCharge);
                 displayAmount.innerText = `₹ ${totalAmount.toFixed(2)}`;
-                hiddenAmountInput.value = totalAmount;
+                hiddenAmountInput.value = totalAmount.toFixed(2);
             }
 
-            // 5. Listen for changes AND run once on load
+            if (entryForm) {
+                entryForm.addEventListener('submit', function(e) {
+                    if (!slotInput.value) {
+                        e.preventDefault();
+                        alert('Please select a parking slot before submitting.');
+                    }
+                });
+            }
+
+            // 4. Listen for changes AND run once on load
+            if (categorySelect) categorySelect.addEventListener('change', calculateBooking);
             displayStartTime.addEventListener('input', calculateBooking);
             durationSelect.addEventListener('change', calculateBooking);
             

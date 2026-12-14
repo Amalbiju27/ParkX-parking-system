@@ -148,4 +148,90 @@ class OwnerFeatureTest extends TestCase
         $response->assertStatus(302);
     }
 
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function owner_check_in_rejects_tomorrow_booking_as_too_early()
+    {
+        $user = User::factory()->create(['role' => 'user']);
+        $this->actingAs($this->owner);
+
+        $tomorrow = now()->addDay()->toDateString();
+        $bookingId = DB::table('bookings')->insertGetId([
+            'user_id' => $user->id,
+            'parking_space_id' => $this->space,
+            'slot_id' => $this->slot,
+            'vehicle_number' => 'TMR-555',
+            'ticket_number' => 'TMR555',
+            'status' => 'booked',
+            'payment_status' => 'paid',
+            'booking_date' => $tomorrow,
+            'start_time' => now()->format('H:i:s'),
+            'end_time' => now()->addHours(2)->format('H:i:s'),
+            'amount' => 100,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $response = $this->postJson("/owner/booking/check-in/{$bookingId}");
+        $response->assertStatus(200)
+            ->assertJson(['status' => 'error']);
+        $this->assertStringContainsString('Too early', $response->json('message'));
+    }
+
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function vehicle_exit_syncs_available_slots_without_exceeding_capacity()
+    {
+        $this->actingAs($this->owner);
+
+        // Make total slots match capacity=10, with 1 occupied
+        for ($i = 2; $i <= 10; $i++) {
+            DB::table('parking_slots')->insert([
+                'parking_space_id' => $this->space,
+                'slot_number' => 'O' . $i,
+                'status' => 'available',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+
+        $vehicleId = DB::table('vehicles')->insertGetId([
+            'vehicle_number' => 'CAP-999',
+            'category_id' => $this->category,
+            'parking_space_id' => $this->space,
+            'slot_id' => $this->slot,
+            'entry_time' => now()->subHour(),
+            'expected_exit_time' => now()->addHour(),
+            'status' => 'parked',
+            'created_at' => now()->subHour(),
+        ]);
+
+        DB::table('parking_slots')->where('id', $this->slot)->update(['status' => 'occupied']);
+
+        $this->post("/owner/vehicle-exit/{$vehicleId}/manual");
+
+        $space = DB::table('parking_spaces')->where('id', $this->space)->first();
+        $this->assertEquals(10, $space->available_slots);
+    }
+
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function get_slots_does_not_create_duplicate_slot_numbers()
+    {
+        $this->actingAs($this->owner);
+
+        // Add S3 when O1 exists and capacity is 10
+        DB::table('parking_slots')->insert([
+            'parking_space_id' => $this->space,
+            'slot_number' => 'S3',
+            'status' => 'available',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $response = $this->getJson("/owner/get-slots/{$this->space}");
+        $response->assertStatus(200);
+
+        $slotNumbers = collect($response->json())->pluck('slot_number')->toArray();
+        $this->assertCount(10, $slotNumbers);
+        $this->assertCount(10, array_unique($slotNumbers));
+    }
+
 }

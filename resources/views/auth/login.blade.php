@@ -16,6 +16,23 @@
                 <p class="text-gray-500 font-bold uppercase" style="font-size: 0.8rem;">Access Your Account</p>
             </div>
 
+            @if ($errors->any())
+                <div class="mb-6 p-4 border border-red-500 bg-red-50 text-red-600 text-sm font-bold">
+                    <ul class="space-y-1">
+                        @foreach ($errors->all() as $error)
+                            <li>• {{ $error }}</li>
+                        @endforeach
+                    </ul>
+                </div>
+            @endif
+
+            @if(session('success'))
+                <div class="mb-6 p-4 border border-green-500 bg-green-50 text-green-700 text-sm font-bold flex items-center gap-3 uppercase">
+                    <i class="fas fa-check-circle text-xl"></i>
+                    <span>{{ session('success') }}</span>
+                </div>
+            @endif
+
             @if(session('error'))
                 <div class="mb-6 p-4 border border-red-500 bg-red-50 text-red-600 text-sm font-bold flex items-center gap-3 text-uppercase fw-bold">
                     <i class="fas fa-exclamation-circle text-xl"></i>
@@ -28,7 +45,7 @@
                 
                 <div class="mb-4">
                     <label for="email" class="text-xs text-gray-400 font-bold tracking-wider mb-2 block uppercase">Email</label>
-                    <input id="email" name="email" type="email" autocomplete="email" required 
+                    <input id="email" name="email" type="email" autocomplete="email" value="{{ old('email') }}" required 
                         class="block w-full py-4 px-4 font-bold uppercase transition-all"
                         style="background-color: #f5f5f5; border: 1px solid #e5e5e5; color: #111111; outline: none;"
                         placeholder="EMAIL ADDRESS" onfocus="this.style.borderColor='#111111';" onblur="this.style.borderColor='#e5e5e5';">

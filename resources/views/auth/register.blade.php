@@ -120,6 +120,16 @@
                     <p class="text-gray-500 text-sm font-medium">CREATE YOUR ACCOUNT</p>
                 </div>
 
+                @if ($errors->any())
+                    <div class="mb-6 p-4 border border-red-500 bg-red-50 text-red-600 text-sm font-medium">
+                        <ul class="space-y-1">
+                            @foreach ($errors->all() as $error)
+                                <li>• {{ $error }}</li>
+                            @endforeach
+                        </ul>
+                    </div>
+                @endif
+
                 @if(session('error'))
                     <div class="mb-6 p-4 border border-red-500 bg-red-50 text-red-600 text-sm font-medium flex items-center gap-3">
                         <i class="fas fa-exclamation-circle text-xl"></i>
@@ -139,14 +149,14 @@
                     
                     <div>
                         <label for="name" class="block text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">Full Name</label>
-                        <input id="name" name="name" type="text" autocomplete="name" required 
+                        <input id="name" name="name" type="text" autocomplete="name" value="{{ old('name') }}" required 
                             class="form-input block w-full py-4 px-4 font-medium"
                             placeholder="JOHN DOE">
                     </div>
 
                     <div>
                         <label for="email" class="block text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">Email Address</label>
-                        <input id="email" name="email" type="email" autocomplete="email" required 
+                        <input id="email" name="email" type="email" autocomplete="email" value="{{ old('email') }}" required 
                             class="form-input block w-full py-4 px-4 font-medium"
                             placeholder="EMAIL ADDRESS">
                     </div>

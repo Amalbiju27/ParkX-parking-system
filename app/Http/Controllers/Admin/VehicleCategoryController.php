@@ -60,6 +60,10 @@ class VehicleCategoryController extends Controller
             ->where('id', $id)
             ->first();
 
+        if (!$category) {
+            abort(404, 'Vehicle category not found.');
+        }
+
         return view('admin.vehicle_categories.edit', compact('category'));
     }
 

@@ -143,4 +143,120 @@ class BookingFeatureTest extends TestCase
         $response->assertSee('HIST-999');
     }
 
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function paying_advance_booking_sets_expires_at_to_scheduled_end_time()
+    {
+        $user = User::factory()->create(['role' => 'user']);
+        $this->actingAs($user);
+
+        $tomorrow = now()->addDay()->toDateString();
+        $bookingId = DB::table('bookings')->insertGetId([
+            'user_id' => $user->id,
+            'parking_space_id' => 1,
+            'slot_id' => 1,
+            'vehicle_category_id' => 1,
+            'vehicle_number' => 'ADV-101',
+            'duration_hours' => 2,
+            'amount' => 100,
+            'status' => 'booked',
+            'payment_status' => 'pending',
+            'booking_date' => $tomorrow,
+            'start_time' => '10:00:00',
+            'end_time' => '12:00:00',
+            'expires_at' => now()->addMinutes(15),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $response = $this->post("/user/booking/{$bookingId}/pay");
+        $response->assertRedirect('/user');
+
+        $updated = DB::table('bookings')->where('id', $bookingId)->first();
+        $this->assertEquals('paid', $updated->payment_status);
+        $this->assertEquals($tomorrow . ' 12:00:00', $updated->expires_at);
+    }
+
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function cancel_no_shows_respects_booking_date_for_future_bookings()
+    {
+        $user = User::factory()->create(['role' => 'user']);
+        $tomorrow = now()->addDay()->toDateString();
+
+        $futureBookingId = DB::table('bookings')->insertGetId([
+            'user_id' => $user->id,
+            'parking_space_id' => 1,
+            'slot_id' => 1,
+            'vehicle_number' => 'FUT-202',
+            'status' => 'booked',
+            'payment_status' => 'paid',
+            'booking_date' => $tomorrow,
+            'start_time' => '00:01:00',
+            'end_time' => '01:01:00',
+            'amount' => 50,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->artisan('bookings:cancel-no-shows')->assertExitCode(0);
+
+        $this->assertDatabaseHas('bookings', [
+            'id' => $futureBookingId,
+            'status' => 'booked',
+        ]);
+    }
+
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function cancel_unpaid_does_not_cancel_checked_in_bookings()
+    {
+        $user = User::factory()->create(['role' => 'user']);
+
+        $checkedInId = DB::table('bookings')->insertGetId([
+            'user_id' => $user->id,
+            'parking_space_id' => 1,
+            'slot_id' => 1,
+            'vehicle_number' => 'CHK-303',
+            'status' => 'occupied',
+            'payment_status' => 'pending',
+            'scanned_at' => now()->subMinutes(5),
+            'booking_date' => now()->toDateString(),
+            'start_time' => now()->subMinutes(10)->format('H:i:s'),
+            'end_time' => now()->addHour()->format('H:i:s'),
+            'amount' => 50,
+            'created_at' => now()->subMinutes(30),
+            'updated_at' => now(),
+        ]);
+
+        $this->artisan('bookings:cancel-unpaid')->assertExitCode(0);
+
+        $this->assertDatabaseHas('bookings', [
+            'id' => $checkedInId,
+            'status' => 'occupied',
+        ]);
+    }
+
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function mobile_ticket_displays_slot_number_instead_of_raw_id()
+    {
+        $user = User::factory()->create(['role' => 'user']);
+        $bookingId = DB::table('bookings')->insertGetId([
+            'user_id' => $user->id,
+            'parking_space_id' => 1,
+            'slot_id' => 1,
+            'vehicle_number' => 'MOB-404',
+            'ticket_number' => 'ABC123',
+            'status' => 'booked',
+            'payment_status' => 'paid',
+            'booking_date' => now()->toDateString(),
+            'start_time' => '10:00:00',
+            'end_time' => '12:00:00',
+            'amount' => 100,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $response = $this->get("/ticket/{$bookingId}");
+        $response->assertStatus(200);
+        $response->assertSee('A1');
+    }
+
 }

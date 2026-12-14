@@ -115,4 +115,36 @@ class AdminFeatureTest extends TestCase
         $response = $this->get('/admin');
         $response->assertStatus(302);
     }
+
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function deactivated_owner_cannot_login()
+    {
+        $inactiveOwner = User::factory()->create([
+            'email' => 'inactive@parkx.com',
+            'password' => bcrypt('secret123'),
+            'role' => 'owner',
+            'status' => false,
+        ]);
+
+        $response = $this->post('/login', [
+            'email' => 'inactive@parkx.com',
+            'password' => 'secret123',
+        ]);
+
+        $this->assertGuest();
+        $response->assertSessionHas('error');
+    }
+
+    #[\PHPUnit\Framework\Attributes\Test]
+    public function database_seeder_is_idempotent()
+    {
+        $this->seed();
+        $this->seed();
+
+        $this->assertEquals(1, DB::table('users')->where('email', 'admin@parkx.com')->count());
+        $this->assertEquals(1, DB::table('users')->where('email', 'owner@parkx.com')->count());
+        $this->assertEquals(1, DB::table('users')->where('email', 'test@example.com')->count());
+        $this->assertEquals(1, DB::table('parking_spaces')->where('name', 'ParkX Central Hub')->count());
+        $this->assertEquals(10, DB::table('parking_slots')->count());
+    }
 }

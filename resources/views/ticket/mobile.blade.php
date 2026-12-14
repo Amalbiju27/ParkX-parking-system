@@ -79,7 +79,7 @@
                         <!-- Slot Box -->
                         <div class="slot-display">
                             <div class="slot-label mb-2">Assigned Slot</div>
-                            <div class="slot-number">{{ $booking->slot_id }}</div>
+                            <div class="slot-number">{{ $booking->slot_number ?? $booking->slot_id }}</div>
                         </div>
 
                         <!-- Manual PIN Fallback -->

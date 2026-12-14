@@ -43,8 +43,14 @@ class VehicleExitController extends Controller
             'vehicle_number' => 'required|string'
         ]);
 
+        $ownerSpaceIds = DB::table('parking_spaces')
+            ->where('owner_id', Auth::id())
+            ->pluck('id')
+            ->toArray();
+
         $vehicle = DB::table('vehicles')
-            ->where('vehicle_number', $request->vehicle_number)
+            ->whereRaw('LOWER(vehicle_number) = ?', [strtolower(trim($request->vehicle_number))])
+            ->whereIn('parking_space_id', $ownerSpaceIds)
             ->where('status', 'parked')
             ->first();
 
@@ -59,6 +65,11 @@ class VehicleExitController extends Controller
     // 3. Unified Exit Processor (Handles Dashboard Card clicks)
     public function processExit(Request $request, $id, $type)
     {
+        $ownerSpaceIds = DB::table('parking_spaces')
+            ->where('owner_id', Auth::id())
+            ->pluck('id')
+            ->toArray();
+
         DB::beginTransaction();
 
         try {
@@ -71,33 +82,63 @@ class VehicleExitController extends Controller
             if ($type === 'booking' && class_exists('\App\Models\Booking')) {
                 $record = \App\Models\Booking::leftJoin('vehicle_categories', 'bookings.vehicle_category_id', '=', 'vehicle_categories.id')
                     ->where('bookings.id', $id)
+                    ->whereIn('bookings.parking_space_id', $ownerSpaceIds)
                     ->select('bookings.*', 'vehicle_categories.base_charge', 'vehicle_categories.hourly_rate')
                     ->first();
                     
                 if (!$record || !in_array($record->status, ['booked', 'occupied', 'parked', 'active'])) {
+                    DB::rollback();
                     return back()->with('error', 'Booking not found or already completed.');
                 }
                 
                 $baseCharge = $record->base_charge ?? $baseCharge;
                 $hourlyRate = $record->hourly_rate ?? $hourlyRate;
-                $expectedExit = Carbon::parse($record->expires_at ?? $record->created_at->addHours($record->duration_hours ?? 1));
-                $bookedHours = $record->duration_hours ?? 1;
 
-                $standardFee = $this->pricingService->calculateFee((int)$bookedHours, (float)$hourlyRate, (float)$baseCharge);
+                if (!empty($record->booking_date) && !empty($record->end_time)) {
+                    $expectedExit = Carbon::parse($record->booking_date . ' ' . $record->end_time);
+                    if (!empty($record->start_time)) {
+                        $scheduledStart = Carbon::parse($record->booking_date . ' ' . $record->start_time);
+                        if ($expectedExit->lessThanOrEqualTo($scheduledStart)) {
+                            $expectedExit->addDay();
+                        }
+                    }
+                    if (!empty($record->expires_at) && $record->payment_status === 'paid') {
+                        $paidExpiry = Carbon::parse($record->expires_at);
+                        if ($paidExpiry->greaterThan($expectedExit)) {
+                            $expectedExit = $paidExpiry;
+                        }
+                    }
+                } else {
+                    $expectedExit = Carbon::parse($record->expires_at ?? Carbon::parse($record->created_at)->addHours((int) ($record->duration_hours ?? 1)));
+                }
+
+                $bookedHours = max(1, (int) ($record->duration_hours ?? 1));
+
+                $standardFee = $this->pricingService->calculateFee($bookedHours, (float)$hourlyRate, (float)$baseCharge);
                 $penalty = $this->pricingService->calculatePenalty($expectedExit, $now, (float)$penaltyPerMinute);
+                $priorFine = (float) ($record->fine_amount ?? 0);
                 
-                $totalCharge = $this->pricingService->calculateTotalWithPenalty($standardFee, $penalty);
+                $totalCharge = $this->pricingService->calculateTotalWithPenalty($standardFee, $penalty + $priorFine);
                 
                 DB::table('bookings')->where('id', $id)->update([
                     'status' => 'completed',
-                    'amount' => $totalCharge, // Update if you want to overwrite initial expected cost
+                    'amount' => $totalCharge,
+                    'fine_amount' => $priorFine + $penalty,
                     'updated_at' => $now
                 ]);
                 
-                DB::table('parking_slots')->where('id', $record->slot_id)->update(['status' => 'available']);
-                
+                if ($record->slot_id) {
+                    DB::table('parking_slots')->where('id', $record->slot_id)->update([
+                        'status' => 'available',
+                        'updated_at' => $now,
+                    ]);
+                }
+
+                $this->syncSpaceAvailability((int) $record->parking_space_id, $now);
+
+                $overtimeMinutes = $penalty > 0 ? (int) round($expectedExit->diffInMinutes($now)) : 0;
                 $message = $penalty > 0 
-                    ? "Checkout successful with Penalty! Overtime: " . $expectedExit->diffInMinutes($now) . " mins. Total: ₹{$totalCharge}" 
+                    ? "Checkout successful with Penalty! Overtime: {$overtimeMinutes} mins. Total: ₹{$totalCharge}" 
                     : "Checkout successful. Total: ₹{$totalCharge}";
 
             } 
@@ -106,10 +147,12 @@ class VehicleExitController extends Controller
                 $vehicle = DB::table('vehicles')
                     ->join('vehicle_categories', 'vehicles.category_id', '=', 'vehicle_categories.id')
                     ->where('vehicles.id', $id)
+                    ->whereIn('vehicles.parking_space_id', $ownerSpaceIds)
                     ->select('vehicles.*', 'vehicle_categories.base_charge', 'vehicle_categories.hourly_rate')
                     ->first();
 
                 if (!$vehicle || $vehicle->status !== 'parked') {
+                    DB::rollback();
                     return back()->with('error', 'Vehicle record not found or already exited.');
                 }
                 
@@ -122,12 +165,14 @@ class VehicleExitController extends Controller
                     : $entryTime->copy()->addHour();
                     
                 if (isset($vehicle->duration) && $vehicle->duration > 0) {
-                    $bookedHours = $vehicle->duration;
+                    $bookedHours = (int) $vehicle->duration;
+                } elseif ($expectedExit->greaterThan($entryTime)) {
+                    $bookedHours = max(1, (int) ceil($entryTime->diffInMinutes($expectedExit) / 60));
                 } else {
-                    $bookedHours = max(1, $entryTime->diffInHours($expectedExit));
+                    $bookedHours = 1;
                 }
                 
-                $standardFee = $this->pricingService->calculateFee((int)$bookedHours, (float)$hourlyRate, (float)$baseCharge);
+                $standardFee = $this->pricingService->calculateFee($bookedHours, (float)$hourlyRate, (float)$baseCharge);
                 $penalty = $this->pricingService->calculatePenalty($expectedExit, $now, (float)$penaltyPerMinute);
                 
                 $totalCharge = $this->pricingService->calculateTotalWithPenalty($standardFee, $penalty);
@@ -140,14 +185,22 @@ class VehicleExitController extends Controller
                     'updated_at'=> $now
                 ]);
                 
-                DB::table('parking_slots')->where('id', $vehicle->slot_id)->update(['status' => 'available']);
-                DB::table('parking_spaces')->where('id', $vehicle->parking_space_id)->increment('available_slots');
+                if ($vehicle->slot_id) {
+                    DB::table('parking_slots')->where('id', $vehicle->slot_id)->update([
+                        'status' => 'available',
+                        'updated_at' => $now,
+                    ]);
+                }
 
+                $this->syncSpaceAvailability((int) $vehicle->parking_space_id, $now);
+
+                $overtimeMinutes = $penalty > 0 ? (int) round($expectedExit->diffInMinutes($now)) : 0;
                 $message = $penalty > 0 
-                    ? "Vehicle exited with PENALTY! Overtime: " . $expectedExit->diffInMinutes($now) . " mins. Total Bill: ₹{$totalCharge}" 
+                    ? "Vehicle exited with PENALTY! Overtime: {$overtimeMinutes} mins. Total Bill: ₹{$totalCharge}" 
                     : "Vehicle exited successfully. Total Bill: ₹{$totalCharge}";
                     
             } else {
+                DB::rollback();
                 return back()->with('error', 'Invalid checkout type specified.');
             }
 
@@ -158,5 +211,20 @@ class VehicleExitController extends Controller
             DB::rollback();
             return back()->with('error', 'Something went wrong: ' . $e->getMessage());
         }
+    }
+
+    private function syncSpaceAvailability(int $parkingSpaceId, Carbon $now): void
+    {
+        $available = DB::table('parking_slots')
+            ->where('parking_space_id', $parkingSpaceId)
+            ->where('status', 'available')
+            ->count();
+
+        DB::table('parking_spaces')
+            ->where('id', $parkingSpaceId)
+            ->update([
+                'available_slots' => $available,
+                'updated_at' => $now,
+            ]);
     }
 }

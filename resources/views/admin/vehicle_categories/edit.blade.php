@@ -7,6 +7,16 @@
     <div class="card-minimal p-8 rounded-none animate-slide-up">
         <h2 class="text-3xl font-black text-black mb-8 uppercase tracking-tighter">EDIT VEHICLE CATEGORY</h2>
 
+        @if ($errors->any())
+            <div class="mb-6 p-4 bg-red-50 border border-red-200">
+                <ul class="text-red-700 text-xs font-bold space-y-1">
+                    @foreach ($errors->all() as $error)
+                        <li>• {{ $error }}</li>
+                    @endforeach
+                </ul>
+            </div>
+        @endif
+
         <form method="POST" action="/admin/vehicle-categories/{{ $category->id }}/update" class="space-y-6">
             @csrf
 

@@ -88,11 +88,8 @@ class DashboardController extends Controller
             ->where('vehicles.status', 'exited');
 
         if ($request->vehicle_number) {
-            $historyQuery->where(
-                'vehicles.vehicle_number',
-                'like',
-                '%' . $request->vehicle_number . '%'
-            );
+            $searchTerm = '%' . strtolower(trim($request->vehicle_number)) . '%';
+            $historyQuery->whereRaw('LOWER(vehicles.vehicle_number) LIKE ?', [$searchTerm]);
         }
 
         if ($request->from_date) {
@@ -203,6 +200,7 @@ class DashboardController extends Controller
                 'parking_spaces.name as space_name',
                 'parking_slots.slot_number as slot_name'
             )
+            ->orderBy('bookings.booking_date', 'asc')
             ->orderBy('bookings.start_time', 'asc') // Sort by when they should arrive
             ->get();
             
@@ -245,46 +243,20 @@ class DashboardController extends Controller
             ->whereIn('parking_space_id', $spaceIds)
             ->first();
 
-        if (!$booking) {
-            return response()->json(['status' => 'error', 'message' => 'Booking not found or unauthorised.']);
-        }
+        $result = $this->performBookingCheckIn($booking, 'Booking not found or unauthorised.');
 
-        if (in_array($booking->status, ['cancelled', 'completed'])) {
-            return response()->json(['status' => 'error', 'message' => 'Booking is already ' . $booking->status . '.']);
+        if (!$result['ok']) {
+            $payload = ['status' => 'error', 'message' => $result['message']];
+            if (isset($result['payment_status'])) {
+                $payload['payment_status'] = $result['payment_status'];
+            }
+            return response()->json($payload);
         }
-
-        if (now()->lessThan(Carbon::parse($booking->start_time)->subMinutes(15))) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Too early! This ticket is valid from ' . Carbon::parse($booking->start_time)->format('h:i A on d M Y')
-            ]);
-        }
-
-        if (now()->greaterThan(Carbon::parse($booking->end_time))) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'This ticket has already expired.'
-            ]);
-        }
-
-        if ($booking->scanned_at !== null) {
-            return response()->json([
-                'status' => 'error', 
-                'message' => 'Already scanned at ' . Carbon::parse($booking->scanned_at)->format('h:i A'), 
-                'payment_status' => $booking->payment_status
-            ]);
-        }
-
-        DB::table('bookings')->where('id', $id)->update([
-            'scanned_at' => now(),
-            'status' => 'occupied',
-            'updated_at' => now(),
-        ]);
 
         return response()->json([
-            'status' => 'success', 
-            'message' => 'Vehicle successfully checked in!',
-            'payment_status' => $booking->payment_status
+            'status' => 'success',
+            'message' => $result['message'],
+            'payment_status' => $result['payment_status'],
         ]);
     }
 
@@ -298,31 +270,11 @@ class DashboardController extends Controller
             ->whereIn('parking_space_id', $spaceIds)
             ->first();
 
-        if (!$booking) {
-            return back()->with('error', 'Booking not found or unauthorised.');
-        }
+        $result = $this->performBookingCheckIn($booking, 'Booking not found or unauthorised.');
 
-        if (in_array($booking->status, ['cancelled', 'completed'])) {
-            return back()->with('error', 'Booking is already ' . $booking->status . '.');
+        if (!$result['ok']) {
+            return back()->with('error', $result['message']);
         }
-
-        if (now()->lessThan(Carbon::parse($booking->start_time)->subMinutes(15))) {
-            return back()->with('error', 'Too early! This ticket is valid from ' . Carbon::parse($booking->start_time)->format('h:i A on d M Y'));
-        }
-
-        if (now()->greaterThan(Carbon::parse($booking->end_time))) {
-            return back()->with('error', 'This ticket has already expired.');
-        }
-
-        if ($booking->scanned_at !== null) {
-            return back()->with('error', 'Already scanned at ' . Carbon::parse($booking->scanned_at)->format('h:i A'));
-        }
-
-        DB::table('bookings')->where('id', $id)->update([
-            'scanned_at' => now(),
-            'status' => 'occupied',
-            'updated_at' => now(),
-        ]);
 
         return back()->with('success', 'Vehicle manually checked in successfully!');
     }
@@ -341,41 +293,76 @@ class DashboardController extends Controller
             ->whereIn('parking_space_id', $spaceIds)
             ->first();
 
+        $result = $this->performBookingCheckIn($booking, 'Invalid Ticket PIN.');
+
+        if (!$result['ok']) {
+            if ($request->expectsJson()) {
+                $payload = ['status' => 'error', 'message' => $result['message']];
+                if (isset($result['payment_status'])) {
+                    $payload['payment_status'] = $result['payment_status'];
+                }
+                return response()->json($payload);
+            }
+            return back()->with('error', $result['message']);
+        }
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'status' => 'success',
+                'message' => $result['message'],
+                'payment_status' => $result['payment_status'],
+            ]);
+        }
+
+        return back()->with('success', 'Vehicle manually checked in successfully!');
+    }
+
+    /**
+     * Validate check-in window against booking_date + start_time/end_time and mark booking occupied.
+     */
+    private function performBookingCheckIn(?object $booking, string $notFoundMessage): array
+    {
         if (!$booking) {
-            if ($request->expectsJson()) {
-                return response()->json(['status' => 'error', 'message' => 'Invalid Ticket PIN.']);
-            }
-            return back()->with('error', 'Invalid Ticket PIN.');
+            return ['ok' => false, 'message' => $notFoundMessage];
         }
 
-        if (in_array($booking->status, ['cancelled', 'completed'])) {
-            if ($request->expectsJson()) {
-                return response()->json(['status' => 'error', 'message' => 'Booking is already ' . $booking->status . '.']);
-            }
-            return back()->with('error', 'Booking is already ' . $booking->status . '.');
+        if (in_array($booking->status, ['cancelled', 'completed'], true)) {
+            return ['ok' => false, 'message' => 'Booking is already ' . $booking->status . '.'];
         }
 
-        if (now()->lessThan(Carbon::parse($booking->start_time)->subMinutes(15))) {
-            $msg = 'Too early! This ticket is valid from ' . Carbon::parse($booking->start_time)->format('h:i A on d M Y');
-            if ($request->expectsJson()) {
-                return response()->json(['status' => 'error', 'message' => $msg]);
+        $bookingDate = $booking->booking_date ?? Carbon::parse($booking->created_at)->toDateString();
+        $startDateTime = Carbon::parse($bookingDate . ' ' . $booking->start_time);
+        $endDateTime = Carbon::parse($bookingDate . ' ' . $booking->end_time);
+        if ($endDateTime->lessThanOrEqualTo($startDateTime)) {
+            $endDateTime->addDay();
+        }
+        if (!empty($booking->expires_at) && $booking->payment_status === 'paid') {
+            $paidExpiry = Carbon::parse($booking->expires_at);
+            if ($paidExpiry->greaterThan($endDateTime)) {
+                $endDateTime = $paidExpiry;
             }
-            return back()->with('error', $msg);
         }
 
-        if (now()->greaterThan(Carbon::parse($booking->end_time))) {
-            if ($request->expectsJson()) {
-                return response()->json(['status' => 'error', 'message' => 'This ticket has already expired.']);
-            }
-            return back()->with('error', 'This ticket has already expired.');
+        if (now()->lessThan($startDateTime->copy()->subMinutes(15))) {
+            return [
+                'ok' => false,
+                'message' => 'Too early! This ticket is valid from ' . $startDateTime->format('h:i A on d M Y'),
+            ];
+        }
+
+        if (now()->greaterThan($endDateTime)) {
+            return [
+                'ok' => false,
+                'message' => 'This ticket has already expired.',
+            ];
         }
 
         if ($booking->scanned_at !== null) {
-            $msg = 'Already scanned at ' . Carbon::parse($booking->scanned_at)->format('h:i A');
-            if ($request->expectsJson()) {
-                return response()->json(['status' => 'error', 'message' => $msg, 'payment_status' => $booking->payment_status]);
-            }
-            return back()->with('error', $msg);
+            return [
+                'ok' => false,
+                'message' => 'Already scanned at ' . Carbon::parse($booking->scanned_at)->format('h:i A'),
+                'payment_status' => $booking->payment_status,
+            ];
         }
 
         DB::table('bookings')->where('id', $booking->id)->update([
@@ -384,15 +371,11 @@ class DashboardController extends Controller
             'updated_at' => now(),
         ]);
 
-        if ($request->expectsJson()) {
-            return response()->json([
-                'status' => 'success', 
-                'message' => 'Vehicle successfully checked in!',
-                'payment_status' => $booking->payment_status
-            ]);
-        }
-
-        return back()->with('success', 'Vehicle manually checked in successfully!');
+        return [
+            'ok' => true,
+            'message' => 'Vehicle successfully checked in!',
+            'payment_status' => $booking->payment_status,
+        ];
     }
 
     /**

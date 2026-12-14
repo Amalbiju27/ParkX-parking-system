@@ -44,28 +44,30 @@ class OwnerController extends Controller
             'contact' => 'required',
         ]);
 
-        // Create owner user
-        $userId = DB::table('users')->insertGetId([
-            'name' => $request->name,
-            'email' => $request->email,
-            'password' => Hash::make($request->password),
-            'role' => 'owner',
-            'status' => 1,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        DB::transaction(function () use ($request) {
+            // Create owner user
+            $userId = DB::table('users')->insertGetId([
+                'name' => $request->name,
+                'email' => $request->email,
+                'password' => Hash::make($request->password),
+                'role' => 'owner',
+                'status' => true,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
 
-        // Owner profile
-        DB::table('parking_space_owners')->insert([
-            'user_id' => $userId,
-            'contact' => $request->contact,
-            'address' => $request->address,
-            'status' => 'active',
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+            // Owner profile
+            DB::table('parking_space_owners')->insert([
+                'user_id' => $userId,
+                'contact' => $request->contact,
+                'address' => $request->address,
+                'status' => 'active',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        });
 
-        return redirect('/admin/parking-spaces')
+        return redirect('/admin/owners')
             ->with('success', 'Owner created successfully');
     }
 
@@ -81,6 +83,10 @@ class OwnerController extends Controller
             ->where('role', 'owner')
             ->first();
 
+        if (!$owner) {
+            abort(404, 'Owner not found.');
+        }
+
         return view('admin.owners.edit', compact('owner'));
     }
 
@@ -88,18 +94,18 @@ class OwnerController extends Controller
     {
         $request->validate([
             'name' => 'required',
-            'email' => 'required|email',
-            'status' => 'required'
+            'email' => 'required|email|unique:users,email,' . $id,
+            'status' => 'required|boolean'
         ]);
 
         DB::table('users')->where('id', $id)->update([
             'name' => $request->name,
             'email' => $request->email,
-            'status' => $request->status,
+            'status' => (bool) $request->status,
             'updated_at' => now()
         ]);
 
-        return redirect('/admin/parking-spaces')
+        return redirect('/admin/owners')
             ->with('success', 'Owner updated successfully');
     }
 }

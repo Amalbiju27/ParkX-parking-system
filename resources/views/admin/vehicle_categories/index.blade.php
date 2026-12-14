@@ -46,6 +46,7 @@
                             <th class="py-4 px-6 font-bold text-black uppercase tracking-widest bg-light text-sm">CATEGORY NAME</th>
                             <th class="py-4 px-6 font-bold text-black uppercase tracking-widest bg-light text-sm text-center">BASE CHARGE</th>
                             <th class="py-4 px-6 font-bold text-black uppercase tracking-widest bg-light text-sm text-center">HOURLY RATE</th>
+                            <th class="py-4 px-6 font-bold text-black uppercase tracking-widest bg-light text-sm text-right">ACTIONS</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-gray-200">
@@ -65,10 +66,15 @@
                             <td class="py-5 px-6 text-center">
                                 <span class="font-mono font-black text-2xl text-black">₹{{ number_format($cat->hourly_rate, 2) }}</span>
                             </td>
+                            <td class="py-5 px-6 text-right">
+                                <a href="/admin/vehicle-categories/{{ $cat->id }}/edit" class="inline-flex items-center gap-2 px-4 py-2 border border-black text-black hover:bg-black hover:text-white font-bold text-xs uppercase tracking-widest transition-all">
+                                    <i class="fas fa-edit"></i> EDIT
+                                </a>
+                            </td>
                         </tr>
                         @empty
                         <tr>
-                            <td colspan="3" class="py-16 text-center">
+                            <td colspan="4" class="py-16 text-center">
                                 <div class="flex flex-col items-center space-y-4">
                                     <i class="fas fa-tags text-6xl text-gray-200"></i>
                                     <h3 class="text-xl font-bold text-gray-400 uppercase tracking-widest">NO CATEGORIES FOUND</h3>
